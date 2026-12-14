@@ -3,6 +3,8 @@
 
 > A next-generation, culturally inclusive music recommendation system that surfaces music based on meaning — not popularity, streams, or label affiliation.
 
+**▶ Try the demo:** https://anishohmyghosh.github.io/audiorium/ — search 250 Free Music Archive clips by text or photo, right in your browser.
+
 **Author:** Anish Ghosh (`axg1652@miami.edu`)   
 **Affiliation:** Department of Music Engineering & Department of Interactive Media, University of Miami  
 **Course:** Design with AI — Fall 2025
@@ -19,6 +21,7 @@
 - [Related Work](#related-work)
 - [Evaluation](#evaluation)
 - [Future Work](#future-work)
+- [Web Demo](#web-demo)
 - [Setup & Usage](#setup--usage)
 - [References](#references)
 
@@ -95,7 +98,11 @@ User Selects a Song  →  CLAP audio-to-audio KNN
                      →  Automatic Queue of Songs
 ```
 
-**FAISS Index:** All audio is pre-embedded using CLAP and stored in a FAISS `IndexFlatIP` (cosine similarity via L2-normalized inner product) for fast nearest-neighbor retrieval at scale.
+**Index:** All audio is pre-embedded with CLAP (`laion/larger_clap_music_and_speech`) as unit vectors, so similarity is one dot product (exact cosine search, the same thing a FAISS `IndexFlatIP` computes). At FMA-small/medium scale that is instant; an approximate index only pays off past ~100k tracks.
+
+**Image-to-audio:** CLAP has no image encoder, so a photo reaches the audio space through words. OpenCLIP scores the photo against a set of mood prompts, and the query becomes the probability-weighted mix of those prompts' CLAP text vectors.
+
+**Rule-Based Ordering:** draw *k* songs from a Top-(3k) pool, weighted by `softmax(score / 0.03)`, then re-sort by score. CLAP cosines sit in a narrow band (~0.1–0.5), so the small temperature keeps the best matches most likely while near-ties trade places. Temperature 0 is plain top-k.
 
 ---
 
@@ -152,7 +159,7 @@ Recommendations were collected from Audiorium, Spotify, and Apple Music, then ev
 
 ### Quantitative: Homogeneity Score
 
-Measures the proportion of **major-label artists** in the top-100 recommendations (0 = fully independent, 1 = all major label). The population baseline — the real-world ratio of label to non-label music — is **0.3**, making that the ideal target score.
+Measures the proportion of **major-label artists** among 1,000 recommended songs per algorithm (0 = fully independent, 1 = all major label). The population baseline — the real-world ratio of label to non-label music — is **0.3**, making that the ideal target score.
 
 | | Audiorium | Spotify | Apple Music |
 |---|---|---|---|
@@ -188,48 +195,60 @@ Audiorium achieved the **highest diversity score** by a significant margin. The 
 
 ---
 
+## Web Demo
+
+`web/` is a static, phone-style app (no server) published with GitHub Pages:
+
+- **Text search** — your words are encoded in the browser by the same CLAP model (ONNX via transformers.js, 127 MB quantized, cached after the first search; verified against the Python model: identical top-10 in fp32, 9/10 overlap in q8). The example chips use pre-computed embeddings and work instantly.
+- **Photo search** — CLIP ViT-B/32 in the browser → mood prompts → CLAP (as above).
+- **Queue** — tap a song: audio-to-audio nearest neighbours → Rule-Based Ordering → next song, repeated.
+- **Ordering menu** — *Semantic Match* (top-k), *Discovery Mix* (rule-based ordering), *Hidden Gems* (same pool, nudged toward less-played tracks using FMA listen counts).
+- **Music** — 250 thirty-second FMA-small clips balanced across its 8 genres, each credited with its Creative Commons license; tracks under non-CC terms are excluded. Covers are each clip's own mel spectrogram.
+
+Run it locally: `cd web && python -m http.server 8000` → http://localhost:8000
+
+---
+
 ## Setup & Usage
 
-### Requirements
-
 ```bash
-pip install torch torchaudio transformers faiss-cpu spotipy librosa soundfile requests
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python fetch_fma.py 250 8     # genre-balanced FMA-small sample → data/audio (reads a few parquet row groups, not the 7.2 GB zip)
+python build_index.py         # CLAP-embed every clip → data/ (Python) and web/ (demo)
+python audiorium.py           # text search + auto-queue demo in the terminal
 ```
-
-> Also requires **ffmpeg**: `brew install ffmpeg`
-
-### Run
-
-```bash
-python audiorium.py
-```
-
-On first run, the script embeds all audio in `mp3dataset/` and saves a FAISS index (`clap_music_index.faiss`) and track ID list (`ids.pkl`) to disk. Subsequent runs load the index instantly — no re-embedding needed.
-
-### Query Examples
 
 ```python
-# Text-to-audio search
-recommend_by_text("chill lo-fi with piano and rain")
-recommend_by_text("aggressive 808 trap with dark strings")
+import audiorium as A
+lib = A.Library.load()
 
-# Audio-to-audio similarity
-recommend_by_audio("mp3dataset/Plain.mp3")
+A.search_by_text(lib, "chill lo-fi with piano and rain")         # [(row, score), ...]
+hits, moods = A.search_by_image(lib, "photo.jpg")                # + the mood prompts the photo matched
+A.build_queue(lib, seed_row=0, queue_length=10)                  # audio-to-audio auto-queue
+lib.tracks[row]                                                  # title, artist, genre, license, FMA url
 ```
+
+Tests (no model download needed): `python test_audiorium.py` and `node web/rank.test.mjs`.
+`Audiorium.ipynb` walks through the same flow step by step.
 
 ### Project Structure
 
 ```
-Audiorium/
-├── assets/
-│   ├── audioriumflow.png     # System architecture diagram
-│   ├── audieval.png          # Evaluation methodology diagram
-│   └── poster.pdf            # Academic poster (University of Miami, 2026)
-├── mp3dataset/               # Local audio library (gitignored)
-├── audiorium.py              # Core recommendation engine
-├── Audiorium.ipynb           # Original Colab notebook
-└── README.md
+audiorium/
+├── audiorium.py         # engine: CLAP/OpenCLIP embeddings, Top N, Rule-Based Ordering, queue
+├── fetch_fma.py         # pull a genre-balanced, license-filtered FMA-small sample
+├── build_index.py       # embed clips; export vectors, covers and clips for the web demo
+├── test_audiorium.py    # ranking checks
+├── Audiorium.ipynb      # walkthrough notebook
+├── tools/clip_prompts.mjs   # CLIP text vectors of the mood prompts (for in-browser photo search)
+├── web/                 # the static demo (index.html, app.js, rank.js, data/, audio/, covers/)
+└── assets/              # poster, diagrams, prototype screenshots
 ```
+
+### Credits
+
+Music: [Free Music Archive](https://freemusicarchive.org) via FMA (Defferrard et al., 2017); each clip keeps its artist's Creative Commons license, listed in the demo's About tab. Models: [LAION CLAP](https://huggingface.co/laion/larger_clap_music_and_speech), [OpenAI CLIP](https://huggingface.co/openai/clip-vit-base-patch32) / [OpenCLIP](https://github.com/mlfoundations/open_clip), [transformers.js](https://github.com/huggingface/transformers.js).
 
 ---
 

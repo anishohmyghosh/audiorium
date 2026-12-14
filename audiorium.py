@@ -1,300 +1,209 @@
 # Audiorium — Music Recommendation Engine
-# Implements the full Audiorium flow:
-#   Search path (blue):  text prompt  → CLAP text-to-audio   → Top N → Rule-Based Ordering → recommendations
-#   Search path (blue):  image upload → OpenCLIP image-to-audio → Top N → Rule-Based Ordering → top song
-#   Queue  path (red):   song selected → CLAP audio-to-audio → Top N → Rule-Based Ordering → auto-queue (loops)
+# Implements the Audiorium flow from the poster (Figure 1):
+#   Search (blue): text prompt  → CLAP text-to-audio              → Top N → Rule-Based Ordering → recommendations
+#   Search (blue): image upload → OpenCLIP image-to-audio (→ CLAP) → Top N → Rule-Based Ordering → top song
+#   Queue  (red):  song selected → CLAP audio-to-audio KNN         → Top N → Rule-Based Ordering → auto-queue (loops)
 #
-# pip install torch torchaudio transformers faiss-cpu spotipy librosa soundfile requests open_clip_torch Pillow
+# pip install -r requirements.txt   ·   python fetch_fma.py && python build_index.py   ·   python audiorium.py
 
-import os
-import glob
-import pickle
+import os, json, glob
 import numpy as np
-import torch
-import librosa
-import faiss
-from PIL import Image
-from transformers import AutoProcessor, ClapModel
-import open_clip
-from spotipy import Spotify
-from spotipy.oauth2 import SpotifyClientCredentials
 
-# ── Config ────────────────────────────────────────────────────────────────────
+BASE_DIR     = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+DATA_DIR     = os.path.join(BASE_DIR, "data")
+AUDIO_FOLDER = os.path.join(DATA_DIR, "audio")
+INDEX_PATH   = os.path.join(DATA_DIR, "clap_vectors.npy")       # N x 512 unit CLAP audio vectors
+META_PATH    = os.path.join(DATA_DIR, "tracks.json")   # one entry per index row: id, file, title, artist, genres, ...
 
-try:
-    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-except NameError:
-    BASE_DIR = os.getcwd()  # fallback for interactive / Colab use
+CLAP_ID = "laion/larger_clap_music_and_speech"
 
-AUDIO_FOLDER = os.path.join(BASE_DIR, "mp3dataset")
-INDEX_PATH   = os.path.join(BASE_DIR, "clap_music_index.faiss")
-IDS_PATH     = os.path.join(BASE_DIR, "ids.pkl")
-
-SPOTIFY_ID     = "################################" # enter spotipy API credentials here
-SPOTIFY_SECRET = "################################" # enter spotipy API credentials here
-
-# Music mood/genre labels used for OpenCLIP zero-shot image classification
+# Mood/genre prompts that bridge an image into the audio space (OpenCLIP zero-shot → CLAP text).
 MUSIC_PROMPTS = [
-    "upbeat energetic music",
-    "melancholic sad music",
-    "aggressive heavy rock music",
-    "calm relaxing ambient music",
-    "romantic love music",
-    "dance electronic music",
-    "acoustic folk music",
-    "smooth jazz music",
-    "classical orchestral music",
-    "hip hop urban music",
-    "dramatic cinematic music",
-    "dark moody atmospheric music",
-    "happy cheerful pop music",
-    "intense workout music",
-    "dreamy ethereal music",
+    "upbeat energetic music", "melancholic sad music", "aggressive heavy rock music",
+    "calm relaxing ambient music", "romantic love music", "dance electronic music",
+    "acoustic folk music", "smooth jazz music", "classical orchestral music",
+    "hip hop urban music", "dramatic cinematic music", "dark moody atmospheric music",
+    "happy cheerful pop music", "intense workout music", "dreamy ethereal music",
+    "rainy lo-fi music", "experimental noise music", "world folk music with traditional instruments",
 ]
 
-# ── Device ────────────────────────────────────────────────────────────────────
+# ── Models (loaded lazily so importing this file is cheap) ─────────────────────
 
-device = "cuda" if torch.cuda.is_available() else "cpu"
-print("Using device:", device)
+_m = {}
 
-# ── CLAP — text-to-audio & audio-to-audio ─────────────────────────────────────
+def _device():
+    import torch
+    return "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
 
-clap_processor = AutoProcessor.from_pretrained("laion/larger_clap_music_and_speech")
-clap_model     = ClapModel.from_pretrained("laion/larger_clap_music_and_speech").to(device)
-clap_model.eval()
-print("CLAP loaded")
+def clap():
+    if "clap" not in _m:
+        from transformers import ClapModel, ClapProcessor
+        _m["clap_proc"] = ClapProcessor.from_pretrained(CLAP_ID)
+        _m["clap"] = ClapModel.from_pretrained(CLAP_ID).to(_device()).eval()
+    return _m["clap"], _m["clap_proc"]
 
-# ── OpenCLIP — image-to-audio ──────────────────────────────────────────────────
+def openclip():
+    if "clip" not in _m:
+        import open_clip
+        model, _, preprocess = open_clip.create_model_and_transforms("ViT-B-32", pretrained="openai")
+        _m["clip"] = (model.to(_device()).eval(), preprocess, open_clip.get_tokenizer("ViT-B-32"))
+    return _m["clip"]
 
-clip_model, _, clip_preprocess = open_clip.create_model_and_transforms("ViT-B-32", pretrained="openai")
-clip_model     = clip_model.to(device).eval()
-clip_tokenizer = open_clip.get_tokenizer("ViT-B-32")
-print("OpenCLIP loaded")
+def _feats(out):
+    """transformers <5 returns the projected embedding tensor; 5.x wraps it (pooler_output). Accept both."""
+    return (out if hasattr(out, "cpu") else out.pooler_output).cpu().numpy()
 
-# ── Spotify (optional — only needed for download_preview) ─────────────────────
-
-sp = Spotify(client_credentials_manager=SpotifyClientCredentials(
-    client_id=SPOTIFY_ID, client_secret=SPOTIFY_SECRET
-))
-
-def download_preview(sp_track_id, out_path):
-    import requests
-    meta     = sp.track(sp_track_id)
-    prev_url = meta["preview_url"]
-    if prev_url:
-        r = requests.get(prev_url)
-        with open(out_path, "wb") as f:
-            f.write(r.content)
-        return True
-    return False
+def _unit(v):
+    v = np.asarray(v, dtype="float32")
+    return v / (np.linalg.norm(v, axis=-1, keepdims=True) + 1e-9)
 
 # ── Embedding helpers ─────────────────────────────────────────────────────────
 
 def embed_audio(path):
-    """CLAP audio encoder — maps an audio file into the CLAP latent space."""
+    """CLAP audio encoder: an audio file → unit vector in the CLAP latent space."""
+    import torch, librosa
+    model, proc = clap()
     wav, _ = librosa.load(path, sr=48000, mono=True)
-    inputs = clap_processor(audios=wav, return_tensors="pt", sampling_rate=48000).to(device)
+    inputs = proc(audio=wav, sampling_rate=48000, return_tensors="pt").to(model.device)
     with torch.no_grad():
-        feats = clap_model.get_audio_features(**inputs)
-    return feats.cpu().numpy().squeeze()
+        return _unit(_feats(model.get_audio_features(**inputs))[0])
 
-def embed_text(texts: list):
-    """CLAP text encoder — maps a list of strings into the CLAP latent space."""
-    inputs = clap_processor(text=texts, return_tensors="pt", padding=True).to(device)
+def embed_text(texts):
+    """CLAP text encoder: list of strings → unit vectors in the CLAP latent space."""
+    import torch
+    model, proc = clap()
+    inputs = proc(text=list(texts), return_tensors="pt", padding=True).to(model.device)
     with torch.no_grad():
-        feats = clap_model.get_text_features(**inputs)
-    return feats.cpu().numpy()
+        return _unit(_feats(model.get_text_features(**inputs)))
 
-def embed_image(image_path):
+def embed_image(image):
     """
-    OpenCLIP image-to-audio:
-    1. Encode the image with OpenCLIP's vision encoder.
-    2. Zero-shot classify against MUSIC_PROMPTS to find the best mood label.
-    3. Encode that label with CLAP to enter the audio latent space.
-    Returns: (clap_embedding, matched_label)
+    OpenCLIP image-to-audio. CLAP has no image encoder, so the image reaches the audio space through words:
+    OpenCLIP scores the image against MUSIC_PROMPTS, and the query is the score-weighted mix of those prompts'
+    CLAP text embeddings (not just the single best label, which throws the rest of the picture away).
+    image: path or PIL.Image.  Returns (clap_vector, [(label, prob), ...] top 3).
     """
-    image       = clip_preprocess(Image.open(image_path).convert("RGB")).unsqueeze(0).to(device)
-    text_tokens = clip_tokenizer(MUSIC_PROMPTS).to(device)
-
+    import torch
+    from PIL import Image
+    model, preprocess, tok = openclip()
+    img = image if isinstance(image, Image.Image) else Image.open(image)
+    x = preprocess(img.convert("RGB")).unsqueeze(0).to(_device())
     with torch.no_grad():
-        img_feats  = clip_model.encode_image(image)
-        txt_feats  = clip_model.encode_text(text_tokens)
-        img_feats /= img_feats.norm(dim=-1, keepdim=True)
-        txt_feats /= txt_feats.norm(dim=-1, keepdim=True)
-        scores     = (img_feats @ txt_feats.T).softmax(dim=-1).squeeze()
+        f_img = model.encode_image(x); f_txt = model.encode_text(tok(MUSIC_PROMPTS).to(_device()))
+        f_img = f_img / f_img.norm(dim=-1, keepdim=True); f_txt = f_txt / f_txt.norm(dim=-1, keepdim=True)
+        p = (100.0 * f_img @ f_txt.T).softmax(dim=-1)[0].cpu().numpy()
+    q = _unit(p @ embed_text(MUSIC_PROMPTS))
+    top = np.argsort(-p)[:3]
+    return q, [(MUSIC_PROMPTS[i], float(p[i])) for i in top]
 
-    best_label = MUSIC_PROMPTS[scores.argmax().item()]
-    confidence = scores.max().item()
-    print(f"  Image → '{best_label}' ({confidence:.1%} confidence)")
+# ── Index ─────────────────────────────────────────────────────────────────────
 
-    return embed_text([best_label])[0], best_label
+class Library:
+    """Track vectors + per-row metadata. Exact cosine search (what FAISS IndexFlatIP computes) as one matrix
+    multiply: FAISS was dropped because faiss-cpu and torch each bundle libomp and abort together on macOS.
+    shortcut: brute force is instant up to ~100k tracks; past that, add an approximate index (e.g. FAISS HNSW)."""
+
+    def __init__(self, vectors, tracks):
+        self.vectors, self.tracks = np.asarray(vectors, dtype="float32"), tracks
+        self.by_id = {t["id"]: i for i, t in enumerate(tracks)}
+
+    @property
+    def size(self):
+        return len(self.vectors)
+
+    @classmethod
+    def load(cls, index_path=INDEX_PATH, meta_path=META_PATH):
+        return cls(np.load(index_path), json.load(open(meta_path)))
+
+    def vector(self, row):
+        return self.vectors[int(row)]
+
+    def top_n(self, q, n):
+        """Top N songs: (row, accuracy score) pairs, best first."""
+        s = self.vectors @ _unit(q)
+        rows = np.argsort(-s)[:min(n, self.size)]
+        return [(int(i), float(s[i])) for i in rows]
+
+def build_index(audio_folder=AUDIO_FOLDER, meta=None):
+    """Embed every track and save the index. meta: optional {file_basename: {title, artist, ...}}."""
+    paths = sorted(glob.glob(os.path.join(audio_folder, "**", "*.mp3"), recursive=True) +
+                   glob.glob(os.path.join(audio_folder, "**", "*.wav"), recursive=True))
+    print(f"Found {len(paths)} audio files — embedding now...")
+    vecs, tracks = [], []
+    for i, path in enumerate(paths):
+        try:
+            vecs.append(embed_audio(path))
+        except Exception as e:                      # one bad file must not sink the whole index
+            print(f"  skipped {os.path.basename(path)}: {e}"); continue
+        name = os.path.basename(path)
+        t = {"id": os.path.splitext(name)[0], "file": os.path.relpath(path, audio_folder), "title": name}
+        t.update((meta or {}).get(name, {}))
+        tracks.append(t)
+        print(f"  [{i+1}/{len(paths)}] {name}")
+    emb = np.vstack(vecs).astype("float32")
+    os.makedirs(os.path.dirname(INDEX_PATH), exist_ok=True)
+    np.save(INDEX_PATH, emb)
+    json.dump(tracks, open(META_PATH, "w"), indent=1)
+    print(f"Index saved: {len(emb)} tracks → {INDEX_PATH}")
+    return Library(emb, tracks)
 
 # ── Rule-Based Ordering ───────────────────────────────────────────────────────
 
-def rule_based_ordering(distances, indices, k=5, pool_factor=3):
+def rule_based_ordering(hits, k=5, temperature=0.03, rng=None, exclude=()):
     """
-    Retrieve a wider candidate pool (top k*pool_factor hits), then draw k
-    tracks via score-weighted random sampling. This adds slight randomization
-    so results aren't always identical top-k hits, promoting equitable
-    visibility of diverse and independent content.
+    From a wider candidate pool (the Top N hits), draw k tracks by score-weighted sampling without replacement,
+    then re-sort by score. Cosine scores sit in a narrow band (~0.2–0.5), so the softmax needs a small
+    temperature: 0.03 keeps the best matches most likely while letting near-ties trade places
+    ("slight randomization"). temperature=0 → plain top-k (Semantic Match).
+    hits: [(row, score)] best first.  Returns [(row, score)].
     """
-    pool      = min(len(ids), k * pool_factor)
-    pool_dist = distances[:pool]
-    pool_idx  = indices[:pool]
+    hits = [h for h in hits if h[0] not in exclude]
+    if temperature <= 0 or len(hits) <= k:
+        return hits[:k]
+    rng = rng or np.random.default_rng()
+    s = np.array([h[1] for h in hits])
+    w = np.exp((s - s.max()) / temperature); w /= w.sum()
+    chosen = rng.choice(len(hits), size=k, replace=False, p=w)
+    return sorted((hits[i] for i in chosen), key=lambda h: -h[1])
 
-    weights   = np.exp(pool_dist - pool_dist.max())
-    weights  /= weights.sum()
-    chosen    = np.random.choice(pool, size=min(k, pool), replace=False, p=weights)
-    chosen    = chosen[np.argsort(-pool_dist[chosen])]  # re-sort by score
+# ── Search path (blue) ────────────────────────────────────────────────────────
 
-    return [(ids[pool_idx[i]], float(pool_dist[i])) for i in chosen]
+def search_by_text(lib, prompt, k=6, pool_factor=3, temperature=0.03):
+    """User prompt → CLAP text-to-audio → Top N → Rule-Based Ordering → recommendations."""
+    return rule_based_ordering(lib.top_n(embed_text([prompt])[0], k * pool_factor), k, temperature)
 
-# ── FAISS index ───────────────────────────────────────────────────────────────
+def search_by_image(lib, image, k=6, pool_factor=3, temperature=0.03):
+    """Uploaded image → OpenCLIP image-to-audio → Top N → Rule-Based Ordering. Returns (hits, mood labels)."""
+    q, labels = embed_image(image)
+    return rule_based_ordering(lib.top_n(q, k * pool_factor), k, temperature), labels
 
-def build_index(audio_folder=AUDIO_FOLDER):
-    paths = (
-        glob.glob(os.path.join(audio_folder, "**", "*.mp3"), recursive=True) +
-        glob.glob(os.path.join(audio_folder, "**", "*.wav"), recursive=True)
-    )
-    print(f"Found {len(paths)} audio files — embedding now...")
+# ── Queue path (red) ──────────────────────────────────────────────────────────
 
-    embeddings, ids_list = [], []
-    for i, path in enumerate(paths):
-        try:
-            vec = embed_audio(path)
-            embeddings.append(vec)
-            ids_list.append(os.path.basename(path))
-            print(f"  [{i+1}/{len(paths)}] {os.path.basename(path)}")
-        except Exception as e:
-            print(f"  Skipped {os.path.basename(path)}: {e}")
-
-    emb = np.vstack(embeddings).astype("float32")
-    faiss.normalize_L2(emb)
-    idx = faiss.IndexFlatIP(emb.shape[1])
-    idx.add(emb)
-
-    faiss.write_index(idx, INDEX_PATH)
-    with open(IDS_PATH, "wb") as f:
-        pickle.dump(ids_list, f)
-    print(f"Index saved: {idx.ntotal} tracks → {INDEX_PATH}")
-    return idx, ids_list
-
-def load_index():
-    idx = faiss.read_index(INDEX_PATH)
-    with open(IDS_PATH, "rb") as f:
-        ids_list = pickle.load(f)
-    print(f"Index loaded: {idx.ntotal} tracks")
-    return idx, ids_list
-
-# ── Search path (blue arrows) ─────────────────────────────────────────────────
-
-def search_by_text(prompt, k=5):
+def build_queue(lib, seed_row, queue_length=10, pool=18, temperature=0.03, rng=None):
     """
-    User Search Prompt
-      → CLAP text-to-audio
-      → Top N Songs (Track ID + Accuracy Score)
-      → Rule-Based Ordering
-      → List of Song Recommendations
+    User selects a song → CLAP audio-to-audio KNN → Top N → Rule-Based Ordering → next song; each queued song
+    becomes the next seed (the loop in Figure 1). Uses the stored index vectors, so nothing is re-embedded.
+    Returns [(row, score)] where score is the similarity to the song before it.
     """
-    q = embed_text([prompt])[0].astype("float32")
-    faiss.normalize_L2(q.reshape(1, -1))
-    distances, indices = index.search(q.reshape(1, -1), min(len(ids), k * 3))
-    return rule_based_ordering(distances[0], indices[0], k=k)
-
-def search_by_image(image_path, k=5):
-    """
-    User Uploaded Image
-      → OpenCLIP image-to-audio
-      → Top N Songs (Track ID + Accuracy Score)
-      → Rule-Based Ordering
-      → Top Song (+ list for further queue building)
-    """
-    q, label = embed_image(image_path)
-    q = q.astype("float32")
-    faiss.normalize_L2(q.reshape(1, -1))
-    distances, indices = index.search(q.reshape(1, -1), min(len(ids), k * 3))
-    results = rule_based_ordering(distances[0], indices[0], k=k)
-    return results, label
-
-# ── Queue path (red arrows) ───────────────────────────────────────────────────
-
-def build_queue(seed, queue_length=10):
-    """
-    User Selects a Song
-      → CLAP audio-to-audio
-      → Top N Songs (Track ID + Accuracy Score)
-      → Rule-Based Ordering
-      → Automatic Queue of Songs  (loops back to select next song and repeat)
-
-    seed: track filename (e.g. 'Plain.mp3') or full path
-    """
-    if not os.path.isfile(seed):
-        matches = glob.glob(os.path.join(AUDIO_FOLDER, "**", seed), recursive=True)
-        if not matches:
-            raise FileNotFoundError(f"Could not find: {seed}")
-        seed = matches[0]
-
-    print(f"Queue seed: {os.path.basename(seed)}")
-    queue   = []
-    visited = {os.path.basename(seed)}
-    current = seed
-
+    queue, visited, current = [], {seed_row}, seed_row
     while len(queue) < queue_length:
-        q = embed_audio(current).astype("float32")
-        faiss.normalize_L2(q.reshape(1, -1))
-        distances, indices = index.search(q.reshape(1, -1), min(len(ids), 18))
-        candidates = rule_based_ordering(distances[0], indices[0], k=6)
-
-        next_track = None
-        for track, score in candidates:
-            if track not in visited:
-                next_track = (track, score)
-                visited.add(track)
-                break
-
-        if next_track is None:
+        nxt = rule_based_ordering(lib.top_n(lib.vector(current), pool), 1, temperature, rng, exclude=visited)
+        if not nxt:
             break
-
-        queue.append(next_track)
-
-        # Resolve to full path for the next audio-to-audio iteration
-        matches = glob.glob(os.path.join(AUDIO_FOLDER, "**", next_track[0]), recursive=True)
-        if matches:
-            current = matches[0]
-
+        queue.append(nxt[0]); visited.add(nxt[0][0]); current = nxt[0][0]
     return queue
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    if os.path.exists(INDEX_PATH) and os.path.exists(IDS_PATH):
-        index, ids = load_index()
-    else:
-        index, ids = build_index()
+    lib = Library.load() if os.path.exists(INDEX_PATH) else build_index()
+    name = lambda r: f"{lib.tracks[r].get('title')} — {lib.tracks[r].get('artist', '?')}"
 
-    # ── Search path: text
     print("\n── Text Search ─────────────────────────────────────")
-    for track, score in search_by_text("chill hip hop song with fat 808s"):
-        print(f"  {score:.4f}  {track}")
+    for r, s in search_by_text(lib, "chill hip hop song with fat 808s"):
+        print(f"  {s:.3f}  {name(r)}")
 
-    # ── Search path: image  (point to any image file)
-    # print("\n── Image Search ────────────────────────────────────")
-    # results, label = search_by_image("assets/glowing_whale.HEIC")
-    # print(f"  Mood: '{label}'")
-    # for track, score in results:
-    #     print(f"  {score:.4f}  {track}")
-
-    # ── Queue path: select a song → auto-queue
     print("\n── Auto Queue ──────────────────────────────────────")
-    seed = glob.glob(os.path.join(AUDIO_FOLDER, "*.mp3"))[0]
-    print(f"  Seed: {os.path.basename(seed)}")
-    for track, score in build_queue(seed, queue_length=8):
-        print(f"  {score:.4f}  {track}")
-
-    # ── Full flow: image → top song → queue
-    # print("\n── Image → Queue ───────────────────────────────────")
-    # results, label = search_by_image("path/to/your/photo.jpg")
-    # top_song = results[0][0]
-    # print(f"  Image mood: '{label}' → seed: {top_song}")
-    # for track, score in build_queue(top_song, queue_length=8):
-    #     print(f"  {score:.4f}  {track}")
+    print(f"  seed: {name(0)}")
+    for r, s in build_queue(lib, 0, queue_length=8):
+        print(f"  {s:.3f}  {name(r)}")

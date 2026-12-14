@@ -23,3 +23,7 @@ fma_small/
 
 # Video files
 video/
+
+# Working data (fetch_fma.py / build_index.py); the web demo's copy lives in web/
+data/
+node_modules/

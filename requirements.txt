@@ -1,0 +1,11 @@
+torch
+transformers>=4.40
+open_clip_torch
+librosa
+soundfile
+Pillow
+numpy
+# fetch_fma.py
+pyarrow
+huggingface_hub
+imageio-ffmpeg
