@@ -10,11 +10,22 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '
 
 // ---------------------------------------------------------------- data
 const bin = async u => new Float32Array(await (await fetch(u)).arrayBuffer());
-const [meta, V, PROMPTS, PROMPTS_CLIP, EX, EXV] = await Promise.all([
+const [meta, V, PROMPTS, PROMPTS_CLIP, EX, EXV, PL, PLV] = await Promise.all([
   fetch('data/tracks.json').then(r => r.json()), bin('data/vectors.bin'), bin('data/prompts.bin'),
-  bin('data/prompts_clip.bin'), fetch('data/examples.json').then(r => r.json()), bin('data/examples.bin')]);
+  bin('data/prompts_clip.bin'), fetch('data/examples.json').then(r => r.json()), bin('data/examples.bin'),
+  fetch('data/playlists.json').then(r => r.json()), bin('data/playlists.bin')]);
 const T = meta.tracks, D = meta.dim, LISTENS = T.map(t => t.listens);
 const row = (A, i) => A.subarray(i * D, (i + 1) * D);
+const BY_ID = new Map(T.map((t, i) => [t.id, i]));
+
+// Likes and play history live in this browser (no accounts).
+const store = (k, d) => { try { return JSON.parse(localStorage.getItem('aud.' + k)) ?? d; } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem('aud.' + k, JSON.stringify(v)); } catch {} };
+const liked = new Set(store('liked', []).filter(id => BY_ID.has(id)));
+let recent = store('recent', []).filter(id => BY_ID.has(id));
+
+// Playlists = mood queries run through CLAP over the library (top 24 by similarity).
+const PL_ROWS = PL.map((p, i) => topN(scores(V, D, unit(row(PLV, i))), 24).map(h => h.row));
 
 // ---------------------------------------------------------------- models (loaded on first use, cached by the browser)
 let tjs, clapText, clipVision;
@@ -103,12 +114,15 @@ async function searchImage(file) {
 // ---------------------------------------------------------------- rendering
 const PLAY = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5L7 4.5Z"/></svg>';
 const PAUSE = '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4.5" width="4" height="15" rx="1.2"/><rect x="14" y="4.5" width="4" height="15" rx="1.2"/></svg>';
+const HEART = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/></svg>';
 const PLAYBIG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5L7 4.5Z"/></svg>';
 function trackRow(r, pct) {
   const t = T[r];
   return `<div class="row" data-row="${r}">
     <img class="cover" src="covers/${t.id}.webp" alt="" loading="lazy" width="58" height="58">
-    <div class="meta" data-play="${r}"><div class="t">${esc(t.title)}</div><div class="a">${esc(t.artist)}${pct == null ? ' · ' + esc(t.genre) : ''}</div></div>
+    <div class="meta" data-play="${r}"><div class="t">${esc(t.title)}</div><div class="a">${esc(t.artist)}${pct == null ? `<span class="ag"> · ${esc(t.genre)}</span>` : ''}</div></div>
+    <div class="g">${esc(t.genre)}</div>
+    <button class="like${liked.has(t.id) ? ' on' : ''}" data-like="${r}" aria-label="Save ${esc(t.title)}" aria-pressed="${liked.has(t.id)}">${HEART}</button>
     <div class="num">${pct == null ? '' : `<div class="pct">${pct}%</div>`}<div class="dur">${fmt(t.duration)}</div></div>
     <button class="play" data-play="${r}" aria-label="Play ${esc(t.title)}">${PLAY}</button></div>`;
 }
@@ -117,35 +131,118 @@ function markPlaying() {
 }
 
 // ---------------------------------------------------------------- player + queue (red path)
+// Context decides what comes next: 'sound' = the paper's audio-to-audio loop (each song seeds the next);
+// a list (playlist / liked) = play through that list.
 const audio = $('audio');
-let nowRow = -1, queue = [];
-const played = [];                          // recent history, kept out of the queue
-function play(r) {
-  nowRow = r; const t = T[r];
-  played.push(r); if (played.length > 30) played.shift();
-  // Each song that plays becomes the next seed (the red loop); skip anything heard recently.
-  queue = buildQueue(V, D, r, 10 + played.length).map(h => h.row).filter(x => !played.includes(x)).slice(0, 10);
-  audio.src = `audio/${t.id}.mp3`; audio.play().catch(() => {});
-  $('mini').classList.add('on');
-  $('m-cover').src = `covers/${t.id}.webp`; $('m-title').textContent = t.title; $('m-artist').textContent = t.artist;
-  $('m-lic').innerHTML = `${esc(t.license)} · <a href="${esc(t.url)}" target="_blank" rel="noopener">Free Music Archive</a>`;
-  upNext(); markPlaying();
-  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: 'Audiorium', artwork: [{ src: `covers/${t.id}.webp`, sizes: '160x160', type: 'image/webp' }] });
+let nowRow = -1, queue = [], ctx = { kind: 'sound' }, shuffle = false, repeat = 'off';
+const history = [];
+const shuffled = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
+function soundQueue(r) {
+  const avoid = new Set([...history.slice(-30), r]);
+  return buildQueue(V, D, r, 10 + avoid.size).map(h => h.row).filter(x => !avoid.has(x)).slice(0, 10);
 }
-const next = () => { if (queue.length) play(queue[0]); };
-const upNext = () => { $('m-next-label').textContent = queue.length ? `Up next, by sound: ${T[queue[0]].title} — ${T[queue[0]].artist}` : ''; };
-audio.addEventListener('play', () => { $('m-play').innerHTML = PAUSE; $('m-play').ariaLabel = 'Pause'; });
-audio.addEventListener('pause', () => { $('m-play').innerHTML = PLAYBIG; $('m-play').ariaLabel = 'Play'; });
-audio.addEventListener('timeupdate', () => { $('m-progress').firstElementChild.style.width = `${100 * audio.currentTime / (audio.duration || 30)}%`; });
-audio.addEventListener('ended', next);
-$('m-play').onclick = () => audio.paused ? audio.play() : audio.pause();
-$('m-next').onclick = next;
-$('m-progress').onclick = e => { const b = e.currentTarget.getBoundingClientRect(); if (audio.duration) audio.currentTime = audio.duration * (e.clientX - b.left) / b.width; };
-if ('mediaSession' in navigator) navigator.mediaSession.setActionHandler('nexttrack', next);
+function listQueue(r) {
+  const rest = ctx.rows.slice(ctx.rows.indexOf(r) + 1).concat(ctx.rows.slice(0, Math.max(0, ctx.rows.indexOf(r))));
+  return shuffle ? shuffled(rest) : rest;
+}
+function start(r) {
+  nowRow = r; const t = T[r];
+  audio.src = `audio/${t.id}.mp3`; audio.play().catch(() => {});
+  recent = [t.id, ...recent.filter(x => x !== t.id)].slice(0, 12); save('recent', recent); renderRecent();
+  const cover = `covers/${t.id}.webp`, lic = `${esc(t.license)} · <a href="${esc(t.url)}" target="_blank" rel="noopener">Free Music Archive</a>`;
+  $('mini').classList.add('on');
+  $('m-cover').src = cover; $('m-title').textContent = t.title; $('m-artist').textContent = t.artist; $('m-lic').innerHTML = lic;
+  $('p-cover').src = cover; $('p-title').textContent = t.title; $('p-artist').textContent = t.artist; $('p-lic').innerHTML = lic;
+  $('p-like').hidden = false; $('p-like').dataset.like = r; syncLikes();
+  upNext(); markPlaying();
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: 'Audiorium', artwork: [{ src: cover, sizes: '160x160', type: 'image/webp' }] });
+}
+function play(r, context = { kind: 'sound' }) {
+  if (nowRow >= 0 && nowRow !== r) history.push(nowRow);
+  ctx = context; queue = ctx.kind === 'sound' ? soundQueue(r) : listQueue(r);
+  start(r);
+}
+function next() {
+  if (!queue.length) {
+    if (ctx.kind === 'list' && repeat === 'all') queue = shuffle ? shuffled(ctx.rows) : ctx.rows.slice();
+    else if (ctx.kind === 'sound') queue = soundQueue(nowRow);
+  }
+  if (!queue.length) return;
+  if (nowRow >= 0) history.push(nowRow);
+  const r = queue.shift();
+  if (ctx.kind === 'sound') queue = soundQueue(r);     // the loop: the new song seeds what follows
+  start(r);
+}
+function prev() {
+  if (audio.currentTime > 3 || !history.length) { audio.currentTime = 0; return; }
+  queue.unshift(nowRow); start(history.pop());
+}
+const ctxLabel = () => ctx.kind === 'sound' ? 'by sound, from this song' : `from ${ctx.name}`;
+function upNext() {
+  $('m-next-label').textContent = queue.length ? `Up next, by sound: ${T[queue[0]].title} — ${T[queue[0]].artist}` : '';
+  if (ctx.kind === 'list' && queue.length) $('m-next-label').textContent = `Up next from ${ctx.name}: ${T[queue[0]].title}`;
+  $('q-ctx').textContent = ctxLabel();
+  $('q-list').innerHTML = queue.length ? queue.slice(0, 15).map(r => trackRow(r, null)).join('') : '<div class="empty">Nothing queued.</div>';
+}
+function setPlayIcons() {
+  const p = audio.paused;
+  $('m-play').innerHTML = p ? PLAYBIG : PAUSE; $('m-play').ariaLabel = p ? 'Play' : 'Pause';
+  $('p-play').innerHTML = p ? PLAYBIG : PAUSE; $('p-play').ariaLabel = p ? 'Play' : 'Pause';
+}
+audio.addEventListener('play', setPlayIcons);
+audio.addEventListener('pause', setPlayIcons);
+audio.addEventListener('timeupdate', () => {
+  const f = audio.currentTime / (audio.duration || 30);
+  $('m-progress').firstElementChild.style.width = $('p-seek').firstElementChild.style.width = `${100 * f}%`;
+  $('p-cur').textContent = fmt(audio.currentTime); $('p-dur').textContent = fmt(audio.duration || 30);
+});
+audio.addEventListener('ended', () => { if (repeat === 'one') { audio.currentTime = 0; audio.play(); } else next(); });
+const toggle = () => { if (nowRow < 0) return; audio.paused ? audio.play() : audio.pause(); };
+$('m-play').onclick = $('p-play').onclick = toggle;
+$('m-next').onclick = $('p-next').onclick = next;
+$('p-prev').onclick = prev;
+const seek = e => { const b = e.currentTarget.getBoundingClientRect(); if (audio.duration) audio.currentTime = audio.duration * (e.clientX - b.left) / b.width; };
+$('m-progress').onclick = $('p-seek').onclick = seek;
+$('p-shuffle').onclick = () => {
+  shuffle = !shuffle; $('p-shuffle').classList.toggle('on', shuffle); $('p-shuffle').ariaPressed = shuffle;
+  if (ctx.kind === 'list' && nowRow >= 0) { queue = listQueue(nowRow); upNext(); }
+};
+$('p-repeat').onclick = () => {
+  repeat = { off: 'all', all: 'one', one: 'off' }[repeat];
+  $('p-repeat').classList.toggle('on', repeat !== 'off'); $('p-repeat').classList.toggle('one', repeat === 'one');
+  $('p-repeat').title = { off: 'Repeat', all: 'Repeat all', one: 'Repeat one' }[repeat];
+};
+$('p-vol').value = audio.volume = store('vol', 0.9);
+$('p-vol').oninput = e => { audio.volume = +e.target.value; save('vol', audio.volume); };
+$('p-queue').onclick = () => { $('qpanel').hidden = !$('qpanel').hidden; $('p-queue').classList.toggle('on', !$('qpanel').hidden); };
+setPlayIcons();
+if ('mediaSession' in navigator) { navigator.mediaSession.setActionHandler('nexttrack', next); navigator.mediaSession.setActionHandler('previoustrack', prev); }
+document.addEventListener('keydown', e => {
+  if (e.code !== 'Space' || /INPUT|TEXTAREA|SELECT|BUTTON/.test(document.activeElement?.tagName)) return;
+  e.preventDefault(); toggle();
+});
+
+// Likes
+function syncLikes() {
+  document.querySelectorAll('[data-like]').forEach(el => {
+    const on = liked.has(T[+el.dataset.like].id); el.classList.toggle('on', on); el.ariaPressed = on;
+  });
+}
+function toggleLike(r) {
+  const id = T[r].id; liked.has(id) ? liked.delete(id) : liked.add(id);
+  save('liked', [...liked]); syncLikes(); renderSaved();
+}
+
 document.addEventListener('click', e => {
+  const lk = e.target.closest('[data-like]'); if (lk) { toggleLike(+lk.dataset.like); return; }
   const el = e.target.closest('[data-play]'); if (!el) return;
   const r = +el.dataset.play;
-  if (r === nowRow) audio.paused ? audio.play() : audio.pause(); else play(r);
+  if (r === nowRow) { toggle(); return; }
+  const box = el.closest('[data-ctx]');
+  if (box?.dataset.ctx === 'liked') play(r, { kind: 'list', rows: likedRows(), name: 'Liked' });
+  else if (box?.dataset.ctx?.startsWith('pl:')) { const i = +box.dataset.ctx.slice(3); play(r, { kind: 'list', rows: PL_ROWS[i], name: PL[i].name }); }
+  else if (box?.dataset.ctx === 'queue') { const i = queue.indexOf(r); if (nowRow >= 0) history.push(nowRow); queue = queue.slice(i + 1); if (ctx.kind === 'sound') queue = soundQueue(r); start(r); }
+  else play(r);
 });
 
 // ---------------------------------------------------------------- controls
@@ -156,11 +253,12 @@ $('mode').onchange = () => { $('modelabel').textContent = $('mode').selectedOpti
 $('examples').innerHTML = EX.map(x => `<button class="chip" type="button">${esc(x)}</button>`).join('');
 $('examples').onclick = e => { const c = e.target.closest('.chip'); if (!c) return; $('q').value = c.textContent; searchText(c.textContent); };
 
-document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
-  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
-  for (const v of ['search', 'library', 'about']) $('v-' + v).hidden = v !== b.dataset.tab;
+function go(tab) {
+  document.querySelectorAll('.tabs button, .snav button').forEach(x => x.classList.toggle('on', x.dataset.tab === (tab === 'playlist' ? 'library' : tab)));
+  for (const v of ['search', 'library', 'about', 'playlist']) $('v-' + v).hidden = v !== tab;
   $('screen').scrollTop = 0;
-});
+}
+document.querySelectorAll('.tabs button, .snav button').forEach(b => b.onclick = () => go(b.dataset.tab));
 
 // Library: every track, filterable by genre.
 const GEN = ['All', ...[...new Set(T.map(t => t.genre))].sort()];
@@ -174,12 +272,44 @@ function renderLib() {
 $('genres').onclick = e => { const c = e.target.closest('[data-g]'); if (c) { gsel = c.dataset.g; renderLib(); } };
 renderLib();
 
+// Library (web player): playlists, saved tracks, recent.
+const mosaic = rows => rows.slice(0, 4).map(r => `<img src="covers/${T[r].id}.webp" alt="" loading="lazy">`).join('');
+$('cards').innerHTML = PL.map((p, i) => `<button class="card" data-pl="${i}"><div class="mosaic">${mosaic(PL_ROWS[i])}</div>
+  <div class="ct">${esc(p.name)}</div><div class="cs">${PL_ROWS[i].length} tracks</div></button>`).join('');
+$('cards').onclick = e => { const c = e.target.closest('[data-pl]'); if (c) openPlaylist(+c.dataset.pl); };
+function openPlaylist(i) {
+  const rows = PL_ROWS[i];
+  $('pl-mosaic').innerHTML = mosaic(rows); $('pl-name').textContent = PL[i].name;
+  $('pl-sub').textContent = `CLAP search: “${PL[i].query}” · ${rows.length} tracks`;
+  $('pl-tracks').dataset.ctx = 'pl:' + i;
+  const s = scores(V, D, unit(row(PLV, i))), pct = percentiles(s);
+  $('pl-tracks').innerHTML = rows.map(r => trackRow(r, Math.round(100 * pct[r]))).join('');
+  $('pl-play').onclick = () => play(rows[0], { kind: 'list', rows, name: PL[i].name });
+  go('playlist'); markPlaying();
+}
+const likedRows = () => [...liked].map(id => BY_ID.get(id)).reverse();
+function renderSaved() {
+  const rows = likedRows();
+  $('savedcount').textContent = rows.length ? `${rows.length} track${rows.length > 1 ? 's' : ''}` : '';
+  $('saved').innerHTML = rows.length ? rows.map(r => trackRow(r, null)).join('') : '<div class="empty">Tap the heart on any song to save it here.</div>';
+  markPlaying();
+}
+function renderRecent() {
+  $('recent').innerHTML = recent.length ? recent.slice(0, 6).map(id => trackRow(BY_ID.get(id), null)).join('') : '<div class="empty">Songs you play show up here.</div>';
+  markPlaying();
+}
+document.getElementById('v-library').dataset.pill = 'home';
+$('pills').onclick = e => {
+  const p = e.target.closest('[data-pill]'); if (!p) return;
+  document.querySelectorAll('.pill').forEach(x => x.classList.toggle('on', x === p));
+  $('v-library').dataset.pill = p.dataset.pill;
+};
+renderSaved(); renderRecent();
+
 $('aboutcount').textContent = T.length;
 $('credits').innerHTML = T.slice().sort((a, b) => a.artist.localeCompare(b.artist))
   .map(t => `<div><a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.title)}</a> by ${esc(t.artist)} · ${esc(t.license)}</div>`).join('');
 
-const tick = () => { $('clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(/\s?[AP]M/i, ''); };
-tick(); setInterval(tick, 20000);
 
 // First screen: empty search; results appear after the first query.
 $('reshead').hidden = true;

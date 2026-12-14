@@ -55,3 +55,11 @@ EXAMPLES = ["rainy, ambient, and a bit melancholic", "chill hip hop song with fa
             "dark industrial noise", "joyful brass and drums from far away", "late night synthwave drive"]
 A.embed_text(EXAMPLES).astype("<f4").tofile(os.path.join(WEB, "data", "examples.bin"))
 json.dump(EXAMPLES, open(os.path.join(WEB, "data", "examples.json"), "w"))
+
+# Mood playlists for the Library: each is a CLAP query, so its tracks are a real search over the library.
+PLAYLISTS = [("Rain Sessions", "rainy, ambient, and a bit melancholic"), ("Deep Focus", "calm instrumental music for deep focus"),
+             ("Ambient Work", "soft ambient pads and drones, slow and spacious"), ("Late Night", "slow moody late night music"),
+             ("Travel", "bright upbeat music with forward motion"), ("Nature Field", "organic acoustic guitar and natural sounds"),
+             ("Head Nod", "laid back hip hop beat with boom bap drums"), ("Far Away", "traditional folk music from around the world")]
+A.embed_text([q for _, q in PLAYLISTS]).astype("<f4").tofile(os.path.join(WEB, "data", "playlists.bin"))
+json.dump([{"name": n, "query": q} for n, q in PLAYLISTS], open(os.path.join(WEB, "data", "playlists.json"), "w"))

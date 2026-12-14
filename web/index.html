@@ -21,24 +21,15 @@
     --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, system-ui, sans-serif;
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: #050806; color: var(--text); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
-  body { display: grid; place-items: center; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); -webkit-font-smoothing: antialiased; overscroll-behavior: none; }
+  body { position: fixed; inset: 0; }
   button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
   a { color: var(--green); }
 
-  /* Phone frame on desktop; the whole screen on a real phone. */
-  .phone { position: relative; width: 390px; height: min(844px, calc(100vh - 36px)); height: min(844px, calc(100dvh - 36px)); border-radius: 56px; background: var(--bg); overflow: hidden;
-           box-shadow: 0 0 0 11px #1a1d1b, 0 0 0 13px #2b302d, 0 40px 90px rgba(0,0,0,.65); display: flex; flex-direction: column; }
-  .status { flex: none; height: 50px; padding: 16px 30px 0 34px; display: flex; justify-content: space-between; font-weight: 600; font-size: 15px; }
-  .status .icons { display: flex; gap: 6px; align-items: center; }
-  .island { position: absolute; top: 11px; left: 50%; translate: -50% 0; width: 122px; height: 35px; border-radius: 20px; background: #000; z-index: 5; }
-  .homebar { position: absolute; bottom: 8px; left: 50%; translate: -50% 0; width: 134px; height: 5px; border-radius: 3px; background: #e9ece8; opacity: .9; z-index: 5; }
-  /* On a real phone: the app is the whole screen (no fake frame), clear of the notch and home bar. */
-  @media (max-width: 500px), (display-mode: standalone) {
-    html, body { background: var(--bg); overscroll-behavior: none; }
-    body { display: block; position: fixed; inset: 0; }
-    .phone { width: 100%; height: 100%; border-radius: 0; box-shadow: none; }
-    .status, .island, .homebar { display: none; }
+  /* App shell. Phones and narrow windows get the mobile app (tab bar + mini player); 900px+ gets the web player. */
+  .phone { position: relative; width: 100%; height: 100%; background: var(--bg); overflow: hidden; display: flex; flex-direction: column; }
+  .side, .pbar, .desk { display: none; }
+  @media (max-width: 899px) {
     .screen { padding-top: max(14px, env(safe-area-inset-top)); padding-bottom: calc(170px + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
     .tabs { height: calc(72px + env(safe-area-inset-bottom)); padding-bottom: max(10px, env(safe-area-inset-bottom)); }
     .mini { bottom: calc(80px + env(safe-area-inset-bottom)); }
@@ -120,20 +111,133 @@
   .tabs button.on { color: var(--green); }
   .empty { color: var(--muted); font-size: 14px; padding: 20px 0; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+  .like { width: 32px; height: 32px; display: none; place-items: center; color: #8d9a90; border-radius: 50%; }
+  .like:hover { color: var(--text); }
+  .like.on { color: var(--green); }
+  .like.on svg { fill: currentColor; }
+  .g { display: none; }
+  .mosaic { display: grid; grid-template-columns: 1fr 1fr; aspect-ratio: 1; border-radius: 12px; overflow: hidden; background: var(--panel2); }
+  .mosaic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .plhead { display: flex; gap: 22px; align-items: flex-end; margin: 18px 0 20px; }
+  .plhead .mosaic { width: 140px; flex: none; }
+  .kicker { font-size: 12px; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); }
+  .plhead h3 { margin: 4px 0 2px; }
+  .bigplay { display: inline-flex; align-items: center; gap: 8px; margin-top: 12px; background: var(--green); color: #0b140e; font-weight: 600; border-radius: 999px; padding: 10px 20px; }
+
+  /* ---------------- Web player (900px and up) ---------------- */
+  @media (min-width: 900px) {
+    .phone { display: grid; grid-template-columns: 250px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 88px; }
+    .tabs, .mini, #v-search .brand { display: none !important; }
+    .desk { display: block; }
+    .side { display: flex; flex-direction: column; grid-row: 1; padding: 30px 16px 22px; background: #0c140f; border-right: 1px solid var(--line); }
+    .sbrand { display: flex; align-items: center; gap: 12px; padding: 0 12px 30px; font-family: var(--serif); font-size: 27px; }
+    .snav button { display: flex; align-items: center; gap: 16px; width: 100%; padding: 12px 14px; border-radius: 10px; font-size: 16px; color: #c5cec4; margin-bottom: 4px; }
+    .snav button:hover { background: #121d16; color: var(--text); }
+    .snav button.on { background: #1d2f23; color: var(--text); }
+    .snav button.on svg { color: var(--green); }
+    .sfoot { margin-top: auto; padding: 0 12px; font-size: 12px; line-height: 1.5; color: #7f8c83; }
+    .screen { grid-column: 2; grid-row: 1; padding: 34px clamp(28px, 4vw, 56px) 40px; scrollbar-width: thin; scrollbar-color: #2a372e transparent; }
+    .screen::-webkit-scrollbar { display: block; width: 10px; }
+    .screen::-webkit-scrollbar-thumb { background: #2a372e; border-radius: 5px; }
+    .view { max-width: 1200px; }
+    .view h3 { font-family: var(--sans); font-weight: 650; font-size: 34px; margin: 0 0 6px; letter-spacing: -.01em; }
+    .view.about { max-width: 760px; }
+    .about h3 { margin-bottom: 14px; }
+    .tag { font-size: 16px; color: var(--muted); margin-bottom: 18px; }
+    .searchrow { max-width: 760px; }
+    .chips { margin: 14px 0 0; padding: 0; flex-wrap: wrap; overflow: visible; }
+    .chip:hover { border-color: var(--green-deep); color: var(--text); }
+    .imagequery { max-width: 760px; }
+
+    /* track rows become a table */
+    .row { grid-template-columns: 46px minmax(0, 2.2fr) minmax(0, 1fr) 32px 64px 40px; gap: 16px; padding: 7px 10px; margin: 0 -10px; border-radius: 10px; }
+    .row:hover { background: #111c15; }
+    .row .cover { width: 46px; height: 46px; border-radius: 7px; }
+    .row .t { font-size: 15.5px; }
+    .row .a { font-size: 13.5px; }
+    .ag { display: none; }
+    .g { display: block; color: var(--muted); font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .like { display: grid; }
+    .row .num { display: flex; flex-direction: column; align-items: flex-end; }
+    .row .play { opacity: 0; width: 36px; height: 36px; }
+    .row:hover .play, .row.playing .play { opacity: 1; }
+
+    .pills { display: flex; gap: 10px; margin: 16px 0 26px; }
+    .pill { border-radius: 999px; padding: 9px 18px; background: #18241c; color: #d4dcd3; font-size: 15px; }
+    .pill:hover { background: #203026; }
+    .pill.on { background: var(--green); color: #0b140e; font-weight: 600; }
+    .sec { margin-bottom: 30px; }
+    .sechead { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
+    .sechead h4 { font-size: 21px; font-weight: 600; margin: 0; }
+    .hint { font-size: 13px; color: var(--muted); }
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 20px; }
+    .card { text-align: left; }
+    .card .mosaic { position: relative; transition: transform .15s; }
+    .card:hover .mosaic { transform: translateY(-2px); }
+    .card .ct { font-size: 15.5px; font-weight: 600; margin-top: 10px; }
+    .card .cs { font-size: 13px; color: var(--muted); margin-top: 3px; }
+    .two { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 40px; }
+    .s-recent .row { grid-template-columns: 46px minmax(0, 1fr) 40px; }
+    .s-recent .row .g, .s-recent .row .like, .s-recent .row .num { display: none; }
+    .s-recent .row .play { opacity: 1; }
+    .empty { padding: 6px 0; }
+    #v-library[data-pill="home"] .alltracks, #v-library[data-pill="playlists"] .two, #v-library[data-pill="playlists"] .alltracks,
+    #v-library[data-pill="liked"] .s-playlists, #v-library[data-pill="liked"] .s-recent, #v-library[data-pill="liked"] .alltracks,
+    #v-library[data-pill="all"] .s-playlists, #v-library[data-pill="all"] .two { display: none; }
+    #v-library[data-pill="liked"] .two { grid-template-columns: 1fr; }
+    #v-library[data-pill="home"] .card:nth-child(n+7) { display: none; }
+    #v-library[data-pill="home"] .cards { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    #v-library > .note, .alltracks > .note { margin-top: 0; }
+
+    /* player bar */
+    .pbar { display: grid; grid-column: 1 / -1; grid-row: 2; grid-template-columns: minmax(0, 1fr) minmax(360px, 1.5fr) minmax(0, 1fr); align-items: center; gap: 20px; padding: 0 24px; background: #0d1510; border-top: 1px solid var(--line); position: relative; }
+    .pnow { display: grid; grid-template-columns: 56px minmax(0, auto) 32px; gap: 14px; align-items: center; justify-content: start; min-width: 0; }
+    .pnow img { width: 56px; height: 56px; border-radius: 8px; object-fit: cover; background: var(--panel2); }
+    .pnow .t { font-size: 15.5px; } .pnow .a { font-size: 13px; }
+    .pnow .lic { font-size: 11px; color: #a3b0a6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+    .pnow .lic a { color: #9fb7a5; }
+    .pnow .like[hidden] { display: none; }
+    .pmid { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    .pctl { display: flex; align-items: center; gap: 22px; color: #cfd8ce; }
+    .pctl button:hover { color: var(--text); }
+    .pbig { width: 42px; height: 42px; border-radius: 50%; background: #eef2ec; color: #0b140e; display: grid; place-items: center; }
+    .pbig:hover { transform: scale(1.04); }
+    .tog { position: relative; color: #9aa69d; }
+    .tog.on { color: var(--green); }
+    .tog b { position: absolute; right: -6px; top: -5px; font-size: 9px; display: none; }
+    .tog.one b { display: block; }
+    .ptime { display: grid; grid-template-columns: 40px 1fr 40px; gap: 12px; align-items: center; width: 100%; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .ptime span:last-child { text-align: right; }
+    .seek { height: 4px; border-radius: 2px; background: #2a362d; cursor: pointer; position: relative; }
+    .seek i { display: block; height: 100%; width: 0; background: var(--green); border-radius: 2px; }
+    .seek::after { content: ""; position: absolute; inset: -6px 0; }
+    .pright { display: flex; align-items: center; justify-content: flex-end; gap: 14px; color: #b8c2b8; }
+    #p-vol { width: 110px; accent-color: var(--green); }
+    .qpanel { position: absolute; right: 16px; bottom: 96px; width: 360px; max-height: 60vh; overflow-y: auto; background: #111a14; border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px 10px; box-shadow: 0 18px 50px rgba(0,0,0,.5); z-index: 6; }
+    .qpanel[hidden] { display: none; }
+    .qpanel .row { grid-template-columns: 40px minmax(0, 1fr) 36px; }
+    .qpanel .row .cover { width: 40px; height: 40px; }
+    .qpanel .row .g, .qpanel .row .like, .qpanel .row .num { display: none; }
+  }
 </style>
 </head>
 <body>
 <div class="phone">
-  <div class="island"></div>
-  <div class="status"><span id="clock">9:41</span><span class="icons">
-    <svg width="18" height="12" viewBox="0 0 18 12" fill="currentColor"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="5.5" width="3" height="6.5" rx="1"/><rect x="10" y="3" width="3" height="9" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1" opacity=".35"/></svg>
-    <svg width="16" height="12" viewBox="0 0 16 12" fill="currentColor"><path d="M8 2.2c2.3 0 4.4.9 6 2.4l1.2-1.3A10.4 10.4 0 0 0 8 .4 10.4 10.4 0 0 0 .8 3.3L2 4.6a8.6 8.6 0 0 1 6-2.4Zm0 3.6c1.3 0 2.5.5 3.4 1.3l1.2-1.3A6.7 6.7 0 0 0 8 4a6.7 6.7 0 0 0-4.6 1.8l1.2 1.3c.9-.8 2.1-1.3 3.4-1.3Zm0 3.5c-.6 0-1.1.2-1.5.6L8 11.6l1.5-1.7c-.4-.4-.9-.6-1.5-.6Z"/></svg>
-    <svg width="27" height="13" viewBox="0 0 27 13"><rect x=".5" y=".5" width="23" height="12" rx="3.5" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="17" height="9" rx="2" fill="currentColor"/><rect x="25" y="4.5" width="1.6" height="4" rx=".8" fill="currentColor" opacity=".4"/></svg>
-  </span></div>
+  <aside class="side">
+    <div class="sbrand"><svg width="30" height="26" viewBox="0 0 34 30" fill="none" stroke="#93d3a2" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M3 12v6M10 7v16M17 2v26M24 7v16M31 12v6"/></svg><span>Audiorium</span></div>
+    <nav class="snav">
+      <button class="on" data-tab="search"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Search</button>
+      <button data-tab="library"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 6v13M9.5 4v15M14 7v12M18.5 5v14"/></svg>Library</button>
+      <button data-tab="about"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5" stroke-linecap="round"/></svg>About</button>
+    </nav>
+    <div class="sfoot">250 Creative Commons clips from the Free Music Archive. Search runs in your browser.</div>
+  </aside>
 
   <main class="screen" id="screen">
     <!-- SEARCH -->
     <section class="view" id="v-search">
+      <h3 class="desk">Search</h3>
       <div class="brand">
         <svg width="34" height="30" viewBox="0 0 34 30" fill="none" stroke="#93d3a2" stroke-width="3" stroke-linecap="round" aria-hidden="true">
           <path d="M3 12v6M10 7v16M17 2v26M24 7v16M31 12v6"/></svg>
@@ -173,9 +277,30 @@
     <!-- LIBRARY -->
     <section class="view" id="v-library" hidden>
       <h3>Library</h3>
-      <p class="note" id="libcount"></p>
-      <div class="genres" id="genres"></div>
-      <div id="lib"></div>
+      <div class="desk pills" id="pills">
+        <button class="pill on" data-pill="home">Your Library</button><button class="pill" data-pill="playlists">Playlists</button>
+        <button class="pill" data-pill="liked">Liked</button><button class="pill" data-pill="all">All Tracks</button>
+      </div>
+      <div class="desk sec s-playlists"><div class="sechead"><h4>Playlists</h4><span class="hint">Each one is a mood search over the library</span></div><div class="cards" id="cards"></div></div>
+      <div class="desk two">
+        <div class="sec s-liked"><div class="sechead"><h4>Saved Tracks</h4><span class="hint" id="savedcount"></span></div><div id="saved" data-ctx="liked"></div></div>
+        <div class="sec s-recent"><div class="sechead"><h4>Recent</h4></div><div id="recent"></div></div>
+      </div>
+      <div class="alltracks">
+        <p class="note" id="libcount"></p>
+        <div class="genres" id="genres"></div>
+        <div id="lib"></div>
+      </div>
+    </section>
+
+    <!-- PLAYLIST -->
+    <section class="view" id="v-playlist" hidden>
+      <div class="plhead">
+        <div class="mosaic big" id="pl-mosaic"></div>
+        <div><div class="kicker">Playlist</div><h3 id="pl-name"></h3><p class="note" id="pl-sub"></p>
+          <button class="bigplay" id="pl-play"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5L7 4.5Z"/></svg>Play</button></div>
+      </div>
+      <div id="pl-tracks"></div>
     </section>
 
     <!-- ABOUT -->
@@ -212,12 +337,33 @@
     <div class="upnext" id="m-next-label"></div>
   </div>
 
+  <footer class="pbar" id="pbar">
+    <div class="pnow"><img id="p-cover" alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==">
+      <div style="min-width:0"><div class="t" id="p-title">Nothing playing</div><div class="a" id="p-artist">Pick a song to start</div><div class="lic" id="p-lic"></div></div>
+      <button class="like" id="p-like" aria-label="Save to Liked" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/></svg></button></div>
+    <div class="pmid">
+      <div class="pctl">
+        <button id="p-shuffle" class="tog" aria-label="Shuffle" title="Shuffle"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h4v4M4 20 20 4M20 16v4h-4M15 15l5 5M4 4l5 5"/></svg></button>
+        <button id="p-prev" aria-label="Previous"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M19 5.5v13L9 12l10-6.5Z"/><rect x="5" y="5.5" width="2.4" height="13" rx="1"/></svg></button>
+        <button id="p-play" class="pbig" aria-label="Play"></button>
+        <button id="p-next" aria-label="Next"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M5 5.5v13l10-6.5L5 5.5Z"/><rect x="16.5" y="5.5" width="2.4" height="13" rx="1"/></svg></button>
+        <button id="p-repeat" class="tog" aria-label="Repeat" title="Repeat"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg><b id="p-one">1</b></button>
+      </div>
+      <div class="ptime"><span id="p-cur">0:00</span><div class="seek" id="p-seek"><i></i></div><span id="p-dur">0:30</span></div>
+    </div>
+    <div class="pright">
+      <button id="p-queue" class="tog" aria-label="Queue" title="Queue"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 6h12M4 11h12M4 16h7M17 14v6l4-3-4-3Z"/></svg></button>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4 9.5h3.5L12 5v14l-4.5-4.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+      <input type="range" id="p-vol" min="0" max="1" step="0.01" value="0.9" aria-label="Volume">
+    </div>
+    <div class="qpanel" id="qpanel" hidden><div class="sechead"><h4>Up next</h4><span class="hint" id="q-ctx"></span></div><div id="q-list" data-ctx="queue"></div></div>
+  </footer>
+
   <nav class="tabs">
     <button class="on" data-tab="search"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Search</button>
     <button data-tab="library"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 6v13M9.5 4v15M14 7v12M18.5 5v14"/></svg>Library</button>
     <button data-tab="about"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5" stroke-linecap="round"/></svg>About</button>
   </nav>
-  <div class="homebar"></div>
 </div>
 <audio id="audio" preload="none"></audio>
 <script type="module" src="app.js"></script>
