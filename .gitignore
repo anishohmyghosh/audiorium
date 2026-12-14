@@ -25,5 +25,5 @@ fma_small/
 video/
 
 # Working data (fetch_fma.py / build_index.py); the web demo's copy lives in web/
-data/
+/data/
 node_modules/
