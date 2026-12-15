@@ -1,11 +1,11 @@
-"""Pull a small, genre-diverse sample of FMA-small clips (Defferrard et al. 2017) for the web demo.
+"""Pull a genre-balanced sample of FMA-small clips (Defferrard et al. 2017) for the web demo.
 
-Reads only a few parquet row groups of the Hugging Face mirror over HTTP (about 86 MB each) instead of the
-7.2 GB zip, picks N tracks spread across top-level genres with at most 2 per artist, and writes
-data/audio/<id>.mp3 (re-encoded to 96 kbps for the web) plus data/fma_meta.json with full credits and license.
+Reads random parquet row groups of the Hugging Face mirror over HTTP (about 86 MB, 100 tracks each) instead of
+the 7.2 GB zip, until every top-level genre has enough candidates; then tops the library up to N tracks, equal per
+genre, at most 2 per artist. Clips already in data/audio are kept (so saved likes stay valid).
+Writes data/audio/<id>.mp3 (96 kbps) and data/fma_meta.json with full credits and license.
 
-    python fetch_fma.py            # 200 tracks from 4 row groups
-    python fetch_fma.py 300 6
+    python fetch_fma.py 1000
 """
 import json, os, sys, subprocess, collections, random
 import pyarrow.parquet as pq
@@ -14,8 +14,9 @@ import imageio_ffmpeg
 
 REPO = "datasets/benjamin-paine/free-music-archive-small/data"
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-N = int(sys.argv[1]) if len(sys.argv) > 1 else 200
-GROUPS = int(sys.argv[2]) if len(sys.argv) > 2 else 4
+N = int(sys.argv[1]) if len(sys.argv) > 1 else 1000
+MAX_GROUPS = int(sys.argv[2]) if len(sys.argv) > 2 else 60
+ARTIST_CAP = int(os.environ.get("ARTIST_CAP", 2))   # some genres (FMA Instrumental) are dominated by a few prolific artists
 LICENSE_NAMES = {}  # filled from dataset features when present
 
 fs = HfFileSystem()
@@ -46,45 +47,53 @@ def top_genre(names):
         if any(k in n for n in low for k in keys): return g
     return "Experimental"
 
-# Spread the row groups across the shards.
-rng = random.Random(7)
-picks = [(shards[int(i * len(shards) / GROUPS)], None) for i in range(GROUPS)]  # one row group per shard
-rows = []
-for shard, _ in picks:
-    f = pq.ParquetFile(fs.open(shard))
-    rg = rng.randrange(f.metadata.num_row_groups)
-    print(f"reading {os.path.basename(shard)} row group {rg}…", flush=True)
-    for r in f.read_row_group(rg).to_pylist():
-        r["_shard"] = os.path.basename(shard); rows.append(r)
-print(f"{len(rows)} candidates")
-
 # Host only clips whose license allows sharing the whole recording (CC, CC0, Free Art, FMP); drop "FMA Sound
 # Recording Common Law" and Sampling+ (sampling-only) tracks.
 BAD = ("Common Law", "Sampling+")
-ok = [r for r in rows if r["audio"] and r["audio"].get("bytes")
-      and not any(b in str(LICENSE_NAMES.get(r["license"], "")) for b in BAD)]
-for r in ok:
-    r["_genres"] = [GENRES[g] for g in (r["genres"] or [])]
-    r["_top"] = top_genre(r["_genres"])
-by = collections.defaultdict(list)
-for r in ok: by[r["_top"]].append(r)
-for g in by: rng.shuffle(by[g])
+META = os.path.join(OUT, "fma_meta.json")
+old = json.load(open(META)) if os.path.exists(META) else {}
+old = {k: v for k, v in old.items() if os.path.exists(os.path.join(OUT, "audio", k))}
+have = collections.Counter(v["genre"] for v in old.values())
+per_artist = collections.Counter(v["artist"] for v in old.values())
+target = {g: N // len(TOP) + (i < N % len(TOP)) for i, g in enumerate(TOP)}
+need = {g: max(0, target[g] - have[g]) for g in TOP}
+print("have", dict(have), "→ need", need)
 
-chosen, per_artist = [], collections.Counter()
-while len(chosen) < N and any(by.values()):          # round-robin over genres = balanced sample
-    for g in TOP:
-        while by.get(g):
-            r = by[g].pop()
-            if per_artist[r["artist"]] < 2:
-                chosen.append(r); per_artist[r["artist"]] += 1; break
-        if len(chosen) >= N: break
-print("genre mix:", collections.Counter(r["_top"] for r in chosen))
+rng = random.Random(11 + len(old))                      # a different chunk order on each top-up
+groups = [(sh, rg) for sh in shards for rg in range(pq.ParquetFile(fs.open(sh)).metadata.num_row_groups)]
+rng.shuffle(groups)
+pool = collections.defaultdict(list)
+tid_of = lambda r: "".join(c for c in os.path.splitext(os.path.basename(r["audio"]["path"]))[0] if c.isalnum())
+for n, (shard, rg) in enumerate(groups[:MAX_GROUPS]):
+    if all(len(pool[g]) >= 3 * need[g] for g in TOP):            # headroom: chunks hold whole albums, artist cap rejects many
+        break
+    print(f"reading {os.path.basename(shard)} row group {rg}…", flush=True)
+    for r in pq.ParquetFile(fs.open(shard)).read_row_group(rg).to_pylist():
+        if not (r["audio"] and r["audio"].get("bytes")) or any(b in str(LICENSE_NAMES.get(r["license"], "")) for b in BAD):
+            continue
+        if tid_of(r) + ".mp3" in old:
+            continue
+        r["_genres"] = [GENRES[g] for g in (r["genres"] or [])]
+        r["_top"] = top_genre(r["_genres"])
+        if len(pool[r["_top"]]) < 5 * max(need[r["_top"]], 1):    # don't hoard audio we won't use
+            pool[r["_top"]].append(r)
+print("candidates", {g: len(pool[g]) for g in TOP})
+
+chosen = []
+for g in TOP:
+    rng.shuffle(pool[g]); took = 0
+    for r in pool[g]:
+        if took >= need[g]: break
+        if per_artist[r["artist"]] < ARTIST_CAP:
+            chosen.append(r); per_artist[r["artist"]] += 1; took += 1
+    if took < need[g]: print(f"  {g}: only {took}/{need[g]} new (raise MAX_GROUPS)")
+print("adding:", collections.Counter(r["_top"] for r in chosen))
 
 os.makedirs(os.path.join(OUT, "audio"), exist_ok=True)
 ff = imageio_ffmpeg.get_ffmpeg_exe()
-meta = {}
+meta = dict(old)
 for i, r in enumerate(chosen):
-    tid = "".join(c for c in os.path.splitext(os.path.basename(r["audio"]["path"]))[0] if c.isalnum())
+    tid = tid_of(r)
     out = os.path.join(OUT, "audio", tid + ".mp3")
     p = subprocess.run([ff, "-v", "error", "-y", "-i", "pipe:0", "-ac", "2", "-ar", "44100", "-b:a", "96k", out],
                        input=r["audio"]["bytes"], capture_output=True)
@@ -100,5 +109,5 @@ for i, r in enumerate(chosen):
         "released": str(r["released"])[:10] if r["released"] else None,
     }
     print(f"  [{i+1}/{len(chosen)}] {tid}  {r['_top']:<13} {r['artist']} — {r['title']}", flush=True)
-json.dump(meta, open(os.path.join(OUT, "fma_meta.json"), "w"), indent=1)
-print(f"wrote {len(meta)} clips → {OUT}/audio")
+json.dump(meta, open(META, "w"), indent=1)
+print(f"library: {len(meta)} clips →", dict(collections.Counter(v["genre"] for v in meta.values())))

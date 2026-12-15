@@ -25,7 +25,7 @@ const liked = new Set(store('liked', []).filter(id => BY_ID.has(id)));
 let recent = store('recent', []).filter(id => BY_ID.has(id));
 
 // Playlists = mood queries run through CLAP over the library (top 24 by similarity).
-const PL_ROWS = PL.map((p, i) => topN(scores(V, D, unit(row(PLV, i))), 24).map(h => h.row));
+const PL_ROWS = PL.map((p, i) => topN(scores(V, D, unit(row(PLV, i))), 40).map(h => h.row));
 
 // ---------------------------------------------------------------- models (loaded on first use, cached by the browser)
 let tjs, clapText, clipVision;
@@ -306,7 +306,7 @@ $('pills').onclick = e => {
 };
 renderSaved(); renderRecent();
 
-$('aboutcount').textContent = T.length;
+$('aboutcount').textContent = $('sidecount').textContent = T.length.toLocaleString();
 $('credits').innerHTML = T.slice().sort((a, b) => a.artist.localeCompare(b.artist))
   .map(t => `<div><a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.title)}</a> by ${esc(t.artist)} · ${esc(t.license)}</div>`).join('');
 

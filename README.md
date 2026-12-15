@@ -3,7 +3,7 @@
 
 > A next-generation, culturally inclusive music recommendation system that surfaces music based on meaning — not popularity, streams, or label affiliation.
 
-**▶ Try the demo:** https://anishohmyghosh.github.io/audiorium/ — search 250 Free Music Archive clips by text or photo, right in your browser.
+**▶ Try the demo:** https://anishohmyghosh.github.io/audiorium/ — search 1,000 Free Music Archive clips by text or photo, right in your browser.
 
 **Author:** Anish Ghosh (`axg1652@miami.edu`)   
 **Affiliation:** Department of Music Engineering & Department of Interactive Media, University of Miami  
@@ -202,8 +202,9 @@ Audiorium achieved the **highest diversity score** by a significant margin. The 
 - **Text search** — your words are encoded in the browser by the same CLAP model (ONNX via transformers.js, 127 MB quantized, cached after the first search; verified against the Python model: identical top-10 in fp32, 9/10 overlap in q8). The example chips use pre-computed embeddings and work instantly.
 - **Photo search** — CLIP ViT-B/32 in the browser → mood prompts → CLAP (as above).
 - **Queue** — tap a song: audio-to-audio nearest neighbours → Rule-Based Ordering → next song, repeated.
+- **Library** (desktop) — eight mood playlists (each a CLAP query over the library), saved tracks and recent plays (kept in your browser), and a player bar with shuffle, repeat and an up-next queue.
 - **Ordering menu** — *Semantic Match* (top-k), *Discovery Mix* (rule-based ordering), *Hidden Gems* (same pool, nudged toward less-played tracks using FMA listen counts).
-- **Music** — 250 thirty-second FMA-small clips balanced across its 8 genres, each credited with its Creative Commons license; tracks under non-CC terms are excluded. Covers are each clip's own mel spectrogram.
+- **Music** — 1,000 thirty-second FMA-small clips, 125 from each of its 8 genres, each credited with its Creative Commons license; tracks under non-CC terms are excluded. Covers are each clip's own mel spectrogram.
 
 Run it locally: `cd web && python -m http.server 8000` → http://localhost:8000
 
@@ -214,7 +215,7 @@ Run it locally: `cd web && python -m http.server 8000` → http://localhost:8000
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python fetch_fma.py 250 8     # genre-balanced FMA-small sample → data/audio (reads a few parquet row groups, not the 7.2 GB zip)
+python fetch_fma.py 1000      # genre-balanced FMA-small sample → data/audio (reads parquet row groups, not the 7.2 GB zip)
 python build_index.py         # CLAP-embed every clip → data/ (Python) and web/ (demo)
 python audiorium.py           # text search + auto-queue demo in the terminal
 ```

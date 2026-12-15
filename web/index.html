@@ -89,6 +89,9 @@
   .about p, .about li { font-size: 14.5px; line-height: 1.55; color: #d3dad1; }
   .about h4 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 22px 0 6px; font-weight: 600; }
   .about code { font-size: 12.5px; background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
+  .dgwrap { overflow-x: auto; margin: 6px -20px 14px; padding: 0 20px; scrollbar-width: none; }
+  .dgwrap::-webkit-scrollbar { display: none; }
+  .diagram { display: block; width: 100%; min-width: 540px; max-width: 640px; height: auto; }
   .flow { font-size: 12.5px; line-height: 1.7; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; color: #cfd8ce; }
   .flow b { color: var(--green); font-weight: 600; }
   .credits { font-size: 12.5px; color: var(--muted); }
@@ -231,7 +234,7 @@
       <button data-tab="library"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 6v13M9.5 4v15M14 7v12M18.5 5v14"/></svg>Library</button>
       <button data-tab="about"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5" stroke-linecap="round"/></svg>About</button>
     </nav>
-    <div class="sfoot">250 Creative Commons clips from the Free Music Archive. Search runs in your browser.</div>
+    <div class="sfoot"><span id="sidecount"></span> Creative Commons clips from the Free Music Archive. Search runs in your browser.</div>
   </aside>
 
   <main class="screen" id="screen">
@@ -308,6 +311,37 @@
       <h3>About</h3>
       <p>Audiorium searches music by what it sounds like and what it means, not by how popular it is. Type a mood, or upload a photo. Tap a song and the queue follows its sound.</p>
       <h4>How it works</h4>
+      <div class="dgwrap"><svg class="diagram" viewBox="0 0 640 560" role="img" aria-labelledby="dg-t dg-d" xmlns="http://www.w3.org/2000/svg">
+<title id="dg-t">Audiorium recommendation flow</title>
+<desc id="dg-d">A search prompt goes through CLAP text-to-audio and an uploaded photo through OpenCLIP image-to-audio; both give the top N songs with scores, which rule-based ordering turns into a list of recommendations. Selecting a song runs CLAP audio-to-audio, whose top N songs go through rule-based ordering into an automatic queue, and each queued song loops back as the next selection.</desc>
+<defs>
+<marker id="ab" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#7fa7d6"/></marker>
+<marker id="ar" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#d9807a"/></marker>
+</defs>
+<g font-family="inherit" font-size="13" fill="#e4e9e2" text-anchor="middle">
+<rect x="20" y="20" width="180" height="52" rx="26.0" fill="#14201a" stroke="#3e6b4b" stroke-width="1.5"/><text x="110.0" y="42.5">User search</text><text x="110.0" y="58.5">prompt</text>
+<rect x="220" y="20" width="180" height="52" rx="26.0" fill="#14201a" stroke="#3e6b4b" stroke-width="1.5"/><text x="310.0" y="42.5">User uploaded</text><text x="310.0" y="58.5">photo</text>
+<rect x="440" y="20" width="180" height="74" rx="10" fill="none" stroke="#3a4a3f" stroke-dasharray="4 4"/>
+<path d="M458 44h40" stroke="#7fa7d6" stroke-width="2" marker-end="url(#ab)"/><text x="512" y="48.5" text-anchor="start" fill="#c9d3c8">Search</text>
+<path d="M458 72h40" stroke="#d9807a" stroke-width="2" marker-end="url(#ar)"/><text x="512" y="76.5" text-anchor="start" fill="#c9d3c8">Queue</text>
+<rect x="20" y="104" width="180" height="56" fill="#18271e" stroke="#4f8a64" stroke-width="1.5"/><path d="M34 104v56M186 104v56" stroke="#4f8a64" stroke-width="1.2"/><text x="110.0" y="128.5">CLAP</text><text x="110.0" y="144.5">text → audio</text>
+<rect x="220" y="104" width="180" height="56" fill="#18271e" stroke="#4f8a64" stroke-width="1.5"/><path d="M234 104v56M386 104v56" stroke="#4f8a64" stroke-width="1.2"/><text x="310.0" y="128.5">OpenCLIP</text><text x="310.0" y="144.5">image → audio</text>
+<path d="M80 230 L320 230 L300 300 L60 300 Z" fill="#1f2418" stroke="#b9a86a" stroke-width="1.5"/>
+<text x="190" y="252">Top N songs:</text><text x="190" y="268">track ID +</text><text x="190" y="284">accuracy score</text>
+<rect x="400" y="190" width="200" height="52" rx="26.0" fill="#14201a" stroke="#3e6b4b" stroke-width="1.5"/><text x="500.0" y="220.5">User selects a song</text>
+<rect x="400" y="270" width="200" height="56" fill="#18271e" stroke="#4f8a64" stroke-width="1.5"/><path d="M414 270v56M586 270v56" stroke="#4f8a64" stroke-width="1.2"/><text x="500.0" y="294.5">CLAP</text><text x="500.0" y="310.5">audio → audio</text>
+<rect x="60" y="362" width="240" height="56" fill="#1d1a26" stroke="#8b79b0" stroke-width="1.5"/><path d="M74 362v56M286 362v56" stroke="#8b79b0" stroke-width="1.2"/><text x="180.0" y="386.5">Rule-based</text><text x="180.0" y="402.5">ordering</text>
+<rect x="380" y="362" width="220" height="56" rx="28.0" fill="#24171a" stroke="#a8605a" stroke-width="1.5"/><text x="490.0" y="386.5">Automatic queue</text><text x="490.0" y="402.5">of songs</text>
+<rect x="60" y="474" width="240" height="56" rx="28.0" fill="#24171a" stroke="#a8605a" stroke-width="1.5"/><text x="180.0" y="498.5">List of song</text><text x="180.0" y="514.5">recommendations</text>
+<path d="M110 72V102" fill="none" stroke="#7fa7d6" stroke-width="2" marker-end="url(#ab)"/><path d="M310 72V102" fill="none" stroke="#7fa7d6" stroke-width="2" marker-end="url(#ab)"/>
+<path d="M110 160V180H175V228" fill="none" stroke="#7fa7d6" stroke-width="2" marker-end="url(#ab)"/><path d="M310 160V180H205V228" fill="none" stroke="#7fa7d6" stroke-width="2" marker-end="url(#ab)"/>
+<path d="M500 242V268" fill="none" stroke="#d9807a" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M400 298H316" fill="none" stroke="#d9807a" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M160 300V360" fill="none" stroke="#7fa7d6" stroke-width="2" marker-end="url(#ab)"/><path d="M240 300V360" fill="none" stroke="#d9807a" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M300 390H378" fill="none" stroke="#d9807a" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M180 418V472" fill="none" stroke="#7fa7d6" stroke-width="2" marker-end="url(#ab)"/>
+<path d="M300 502H624V216H602" fill="none" stroke="#d9807a" stroke-width="2" marker-end="url(#ar)"/>
+</g></svg></div>
       <div class="flow">
         <b>Text</b> → CLAP text encoder → cosine vs. every track's CLAP audio vector → Top N → ordering<br>
         <b>Photo</b> → CLIP image encoder → mood prompts (softmax) → mix of their CLAP text vectors → Top N → ordering<br>
